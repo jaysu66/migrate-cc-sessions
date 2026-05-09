@@ -1,26 +1,21 @@
 # migrate-cc-sessions
 
-A Claude Code skill for **bulk-migrating Claude Desktop / Claude Code sessions** from a banned or old Anthropic account to a new one — on Windows.
+A Claude Code skill for **migrating Claude Code / Claude Desktop data on Windows**:
+
+- Sessions across accounts on the same machine (banned-account recovery)
+- Full configuration backup / restore between machines (skills, memory, settings, agents, sessions, desktop config — all in one zip)
 
 > Works with [Claude Code](https://claude.ai/code) (the official CLI). No manual UUID fiddling needed.
 
 ---
 
-## What it does
+## Three flows in one skill
 
-Claude Desktop stores CC session conversation history **locally** in:
-
-```
-%APPDATA%\Claude\claude-code-sessions\{containerId}\{accountId}\local_*.json
-```
-
-When your Anthropic account is banned or you switch accounts, those 100+ session files stay on disk — they just live under the wrong `accountId` folder. This skill:
-
-1. Scans all accounts with their session counts, last-active timestamps, and recent titles (so you can recognize them without knowing any UUID)
-2. Lets you pick which account to migrate **from** (via interactive picker)
-3. Auto-detects the new account as the migration target
-4. Bulk-copies all local session files to the new account folder (instant — no uploads, no server)
-5. Optionally batch-runs `/desktop` to re-link sessions to the Claude Desktop sidebar
+| Flow | When to use | What it does |
+|------|-------------|--------------|
+| **Session migration** | Same machine, switched Anthropic account (e.g. account banned) | Copies CC session files from old account folder to new account folder |
+| **Full export** | Want to back up or move to a new machine | Bundles `~/.claude/` + Desktop config + sessions into a single zip |
+| **Full import** | Just got a new machine, have an export zip | Restores everything from the zip with automatic backup of any existing files |
 
 ---
 
@@ -28,76 +23,101 @@ When your Anthropic account is banned or you switch accounts, those 100+ session
 
 | Requirement | Notes |
 |-------------|-------|
-| **Windows** | Session storage path is Windows-specific. macOS/Linux paths differ — script needs adaptation. |
-| **Claude Desktop** installed | Sessions are in `%APPDATA%\Claude\...` |
-| **Claude Code** (`claude` CLI) installed | Needed for optional `/desktop` re-linking |
-| **PowerShell 5.1+** | Ships with Windows 10/11 — no extra install needed |
+| **Windows 10/11** | Storage paths are Windows-specific. macOS/Linux paths differ. |
+| **Claude Desktop** installed and used at least once | So `%APPDATA%\Claude\` exists with the data we migrate |
+| **Claude Code (`claude` CLI)** installed | For listing sessions and post-import sanity checks |
+| **PowerShell 5.1+** | Ships with Windows 10/11 — no extra install |
 
 ---
 
 ## Install
 
-### Option 1 — Clone into Claude's skills directory (recommended)
+### One-line install (recommended)
 
 ```powershell
 git clone https://github.com/jaysu66/migrate-cc-sessions "$env:USERPROFILE\.claude\skills\migrate-cc-sessions"
 ```
 
-Then restart Claude Code (or open a new session) — the skill will appear automatically.
+Then restart Claude Code or open a new session. The skill auto-registers.
 
-### Option 2 — Manual copy
+### Update an existing install
 
-Copy the `migrate-cc-sessions/` folder into `~/.claude/skills/` so the structure looks like:
-
-```
-~/.claude/skills/
-└── migrate-cc-sessions/
-    ├── SKILL.md
-    ├── scripts/
-    │   └── migrate.ps1
-    └── references/
-        ├── troubleshooting.md
-        └── desktop-batch-notes.md
+```powershell
+cd "$env:USERPROFILE\.claude\skills\migrate-cc-sessions"
+git pull
 ```
 
 ---
 
 ## Usage
 
-After installing, **log in to your new Anthropic account** on Claude Desktop and start at least one new CC session (just type "hi") — this creates the new account's directory.
+In any Claude Code session, naturally describe what you want:
 
-Then in any Claude Code session, say:
+| Say this | Triggers |
+|----------|----------|
+| 我换了新 Claude 账号，把之前的会话恢复一下 | Flow A |
+| 帮我备份所有 Claude 配置，准备换电脑 | Flow B |
+| 我要把这个 zip 导入到新电脑的 Claude | Flow C |
+| migrate claude code to new machine | Flow B + C |
 
-> 我换了新号，帮我迁移 session
-
-or in English:
-
-> Migrate my Claude Code sessions to the new account
-
-Claude will:
-1. Run the scan and show you a human-readable account list
-2. Ask you to pick the source account (most-recently-active is recommended by default)
-3. Auto-detect the target (your new account)
-4. Copy all sessions over
-5. Ask if you want to batch-sync to Claude Desktop sidebar via `/desktop`
+The skill will ask which scenario you're in (if it can't tell from the request), then run the appropriate flow with interactive prompts.
 
 ---
 
-## Important notes
+## What gets migrated
 
-- **Does not delete** any old files — pure copy
-- **Does not overwrite** files that already exist in the target (safe to re-run)
-- **Server-side `remoteSessionId`** (`cse_*`) from the old account stays dead — the bridge to Claude Desktop sidebar needs to be rebuilt per-session via `/desktop`; that's what the optional batch step is for
-- **Organization UUID / Credential helper** fields in Claude Desktop third-party settings are not related to this — leave them empty
+### Always portable (in any flow)
+- `~/.claude/CLAUDE.md` — your global instructions
+- `~/.claude/settings.json` + `settings.local.json` — permissions, hooks, plugin toggles
+- `~/.claude/skills/` — every skill you've written or installed (excluding `node_modules`)
+- `~/.claude/memory/` — global auto-memory
+- `~/.claude/agents/`, `teams/`, `commands/` — custom definitions
+- `~/.claude/plugins/` — plugin install state (optional, large)
+- `~/.claude/scheduled-tasks/` — your scheduled tasks
+- `%APPDATA%\Claude\claude_desktop_config.json` — Desktop UI preferences, trusted folders
+- `%APPDATA%\Claude\claude-code-sessions/` — CC conversation history
+
+### Never copied (intentionally)
+- `~/.claude/.credentials.json` — OAuth tokens (regenerated on login)
+- `~/.claude/.claude.json` — account UUIDs and cached features (regenerated on login)
+- `%APPDATA%\Claude\config.json` — encrypted token cache (machine + account bound)
+
+### Excluded from directory exports
+- `node_modules/`, `.git/`, `.venv/`, `__pycache__/`, `dist/`, `build/`, `.next/`, `.turbo/`, etc.
 
 ---
 
-## Troubleshooting
+## Safety
 
-See [`references/troubleshooting.md`](references/troubleshooting.md) for:
-- "Scan shows empty results"
-- "Only one account found" (new account not initialized yet)
-- "Sessions don't appear in Desktop sidebar after migration"
+- **Imports back up before replacing.** Old files go to `%TEMP%\cc-import-backup-<timestamp>\` — restorable if anything goes wrong
+- **Sessions merge, not replace.** Existing sessions on the target are preserved; only new files are added
+- **No UUIDs to memorize.** The skill scans available accounts and presents human-readable choices
+
+---
+
+## Known limitation: `claude --resume` after migration
+
+In current Claude Code versions, `claude --resume <sessionId>` does **server-side** conversation lookup. Migrated session files exist locally but not on Anthropic's servers under the new account, so `claude --resume` returns "No conversation found" for them.
+
+**Workaround**: open Claude Desktop with the new account; migrated sessions may appear in the sidebar (Desktop scans local files). Inside any specific session, you can still run `/desktop` manually to register a new server-side bridge.
+
+The previous attempt to batch-trigger `/desktop` via `claude --resume <id> -p "/desktop"` is **disabled** as of v0.2 — it doesn't work and would silently fail. The `-BatchDesktop` mode now just lists migrated sessions for manual reference.
+
+---
+
+## Files
+
+```
+~/.claude/skills/migrate-cc-sessions/
+├── SKILL.md                          # main skill flow (read by Claude on trigger)
+├── scripts/
+│   └── migrate.ps1                   # all 6 modes (Scan, Migrate, BatchDesktop, ScanConfig, ExportConfig, ImportConfig)
+├── references/
+│   ├── troubleshooting.md            # empty scan / single-account / sidebar issues
+│   ├── desktop-batch-notes.md        # why claude --resume doesn't work
+│   └── cross-machine-notes.md        # what's portable, what's not, why
+└── README.md                         # this file
+```
 
 ---
 

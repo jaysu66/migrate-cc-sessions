@@ -1,102 +1,168 @@
 ---
 name: migrate-cc-sessions
-description: This skill should be used when the user wants to migrate Claude Code sessions from a banned, lost, or old Anthropic account to a new account on Windows. Triggers include "我的 Claude 账号被封了，怎么迁移会话", "新号怎么恢复以前的 session", "把旧账号的 cc-switch 会话迁到新号", "claude code 桌面 session 列表迁移", "batch /desktop", "migrate claude sessions to new account", "restore claude code sessions after ban". Also triggers when the user mentions cc-switch with intent to bulk-recover sessions on a fresh account. Use this skill even if the user just says "我换了新号要恢复会话" without naming the tool — that's exactly what this skill solves.
+description: This skill should be used whenever the user wants to migrate Claude Code / Claude Desktop data — sessions, skills, settings, memory, agents, plugins, desktop config — between accounts or between machines on Windows. Triggers include "我的 Claude 账号被封了，怎么迁移", "新号怎么恢复以前的会话", "把 cc-switch 会话迁到新号", "migrate claude sessions to new account", "restore claude code after ban", "把所有配置迁到新电脑", "备份 Claude 配置", "claude code config backup", "transfer claude code to another computer", "export claude config", "import claude config". Use this even when the user phrases it loosely like "我换了新号要恢复会话" or "新电脑怎么把这些都同步过去" — that's exactly what this skill solves. The skill handles three distinct flows: same-machine account switch (sessions only), cross-machine full backup (export zip), cross-machine restore (import zip).
 ---
 
-# Migrate Claude Code Sessions to New Account
+# Migrate Claude Code & Desktop Configuration
 
-把旧账号下的 CC session 文件批量复制到新账号目录，并可选地批量执行 `/desktop` 让会话出现在 Claude 桌面版侧边栏。
+Two-axis migration:
 
-## 背景知识（为什么这样做）
+| Axis | What changes | What this skill does |
+|------|--------------|---------------------|
+| **Account on same machine** | Only `claude-code-sessions/{accountId}/` is account-bound; everything else (CLAUDE.md / settings / skills / memory) is shared automatically | Use **Session Migration** flow |
+| **New machine (any account)** | Everything in `~/.claude/` and `%APPDATA%\Claude\` lives on the old machine | Use **Full Export / Import** flow |
 
-Claude 桌面版的 CC session 数据分两层存储：
+## Decide the flow first
 
-1. **本地 session 文件**（对话内容）：`%APPDATA%\Claude\claude-code-sessions\{containerId}\{accountId}\local_*.json` — 这是纯本地数据，复制文件即可迁移
-2. **`/desktop` 桥接**：`%APPDATA%\Claude\bridge-state.json` 中的 `remoteSessionId: cse_*` — 服务端数据，旧账号封号后失效，必须用新账号重新执行 `/desktop` 重建
+Ask the user (`AskUserQuestion`) which scenario they're in:
 
-旧账号的对话文件在磁盘上完整保留（封号不影响本地文件），所以迁移核心就是：**复制文件到新账号目录 + 重建 desktop 桥接**。
+1. **同一台电脑换 Anthropic 账号** → only sessions need migrating, jump to "Session Migration"
+2. **要在新电脑/新系统重建配置** → run "Full Export" on old machine, then "Full Import" on new machine
+3. **就是想备份一下** → run "Full Export"
+4. **新电脑准备好了，要导入备份 zip** → run "Full Import"
 
-`accountId` 是 Anthropic 账号的 UUID，无法从本地拿到对应邮箱（邮箱在加密 OAuth token 里）。所以需要让用户用「session 数量 + 最近活跃时间 + 会话标题预览 + 项目路径」来辨认账号。
+If the user already named the scenario (e.g. "账号被封了" → flow 1; "换电脑" → flow 2), skip the question.
 
-## 执行流程
+---
 
-### 1. 扫描账号
+## Flow A — Session Migration (same machine, account switch)
 
-运行扫描脚本，输出 JSON：
+This is the original use case. Pre-condition: user has logged into the new account on Claude Desktop and started at least one new CC session (so the new accountId folder exists).
+
+### A1. Scan accounts
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -Scan
 ```
 
-脚本会扫描 `%APPDATA%\Claude\claude-code-sessions` 下所有容器目录的所有账号目录，每个账号返回：
-- `accountId`: UUID
-- `sessionCount`: session 数量
-- `lastActivity`: 最后活跃时间（毫秒时间戳）
-- `recentTitles`: 最近 3 个 session 的标题
-- `topCwds`: 最常出现的项目路径前 3 个
-- `containerId`: 容器 ID（每个账号都在某个容器下）
+Returns JSON with `accounts[]`, each having `accountId`, `containerId`, `sessionCount`, `lastActivity`, `recentTitles`, `topCwds`. Sorted by `lastActivity` descending.
 
-### 2. 让用户选择源账号
+### A2. Pick source account
 
-用 `AskUserQuestion` 把账号列表展示成人类可读格式，**按 lastActivity 倒序，最近活跃的放第一个并标 "(Recommended)"**。
+Use `AskUserQuestion`. Each option shows:
+- label: `账号 #N（XXX 个会话）`, with the most recently active marked `(Recommended)`
+- description: last-active date + 3 recent titles + top project paths
 
-每个选项的 label 用 `账号 #N（XXX 个会话）`，description 用：
-- `最后活跃 YYYY-MM-DD HH:MM`
-- 最近会话："标题1" / "标题2" / "标题3"
-- 项目路径：path1, path2
+Skip the question if only one account exists.
 
-如果只有一个账号，跳过这步直接用它（但要明确告知用户选了哪个）。
+### A3. Determine target account
 
-### 3. 确定目标账号
+- If scan returned ≥2 accounts: target = next-most-recently-active (after the chosen source). Auto-select.
+- If only 1 account exists: tell the user
+  > 请用新账号登录 Claude 桌面版，启动一个新 CC 会话（随便发一句 "hi"），然后回来重新触发 `/migrate-cc-sessions`。
+- **Never ask the user to type a UUID.**
 
-目标账号是「用户刚用新号登录并启动过 CC 会话后产生的 accountId」。每个账号有独立的 `containerId`（首次启动 CC 时由桌面版创建），所以多账号会出现多个 container 目录，扫描会自动把它们全列出来。
-
-检测策略（按优先级）：
-
-1. **首选最近活跃的「非源账号」**：扫描结果已按 `lastActivity` 倒序，跳过用户选的源账号，下一个就是目标账号。这是最常见情况——用户已经在新号下启动过会话。
-2. **如果扫描结果只有一个账号**（即用户选的源账号自己）：说明新账号目录还没被创建。**必须**让用户先做这一步：
-   > 请用新账号登录 Claude 桌面版，**启动一个新的 CC 会话**（点 New Session 或类似按钮），随便发一句话（比如 "hi"）让 Claude 响应，然后回来重新触发 `/migrate-cc-sessions`。这一步会让系统创建新账号的目录，缺了它脚本无法工作。
-
-3. **如果选完源账号后剩下 ≥2 个候选**：用 `AskUserQuestion` 让用户选目标账号，同样按最近活跃排序并标注 "(Recommended)"。
-
-**绝对不要**让用户手动输入或粘贴 UUID — 用户对 UUID 没概念，全部由脚本检测和传递。
-
-如果第 4 步的迁移脚本返回 `error: "TARGET_NOT_INITIALIZED"`，说明目标账号目录其实不存在（罕见），按上面第 2 条提示用户去新账号下启动一次会话。
-
-### 4. 执行迁移
-
-调用迁移脚本：
+### A4. Run the migration
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -Migrate -SourceAccountId "<source-uuid>" -TargetAccountId "<target-uuid>"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -Migrate -SourceAccountId <src> -TargetAccountId <tgt>
 ```
 
-脚本输出复制的文件数和跳过数（已存在的不覆盖）。把结果直接展示给用户。
+If returns `error: "TARGET_NOT_INITIALIZED"`, surface the same instruction as A3 (start a session under the new account first).
 
-### 5. 询问是否批量 /desktop
+### A5. About `/desktop` re-linking
 
-复制完文件后，用 `AskUserQuestion` 问用户是否要批量把会话同步到 Claude 桌面版侧边栏。说明：
+After files are copied, surface this caveat:
 
-- 这一步是可选的。只复制文件后，文件已在目标账号目录中，Claude Desktop 可能会在侧边栏直接显示它们
-- 批量 `/desktop` 会让所有会话出现在 Claude 桌面版的侧边栏列表（就像之前那样）
-- **注意**：`claude --resume`（v2.1.126+）通过服务端 API 查找会话，**无法识别仅存在本地的 session 文件**。因此 `-BatchDesktop` 不再尝试用 `claude --resume -p "/desktop"` 管道，而是列出已迁移的会话清单供手动参考
-- 用户需要打开 Claude Desktop（用新账号登录），查看侧边栏是否出现迁移的会话。如果出现，可以在每个会话内手动输入 `/desktop` 创建桥接
+> The migrated session files are now physically present in the new account folder. Whether they appear in Claude Desktop's sidebar depends on Desktop scanning local files. **Don't use `claude --resume` to batch-trigger `/desktop`** — `--resume` only finds server-side conversations, not migrated local files.
 
-如果用户同意，调用（仅列出会话，不自动执行 `/desktop`）：
+If the user wants the listing of migrated sessions for manual reference, call:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -BatchDesktop -TargetAccountId "<target-uuid>" -Limit 0
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -BatchDesktop -TargetAccountId <tgt>
 ```
 
-## 不要做的事
+This prints a numbered table; users can manually open Claude Desktop and run `/desktop` inside any specific session if needed.
 
-- **不要**让用户手动输入或粘贴 UUID — 用户对 UUID 没有概念，全部由脚本检测和传递
-- **不要**直接覆盖目标账号目录里已有的同名文件（脚本默认 skip-if-exists，保护用户已有数据）
-- **不要**修改 `bridge-state.json` 里旧账号的 entry — 旧 entry 不影响新账号工作，删了反而可能丢数据
-- **不要**自动批量执行 `/desktop` 而不询问 — 这一步可能比较慢，用户应该自主决定
+---
 
-## 故障排查
+## Flow B — Full Export (old machine)
 
-如果用户报告"扫描结果为空"或"只看到一个账号"，参考 `references/troubleshooting.md`。
+Build a single zip containing everything the user wants to carry to a new machine.
 
-如果 `/desktop` 批量执行失败或卡住，参考 `references/desktop-batch-notes.md` — 这一步比较 tricky，因为 `/desktop` 是交互式命令。
+### B1. Inventory what's available
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -ScanConfig
+```
+
+Returns `items[]` with `key`, `label`, `path`, `exists`, `sizeHuman`, and item-specific `extra` info (file count, account count, session count for sessions).
+
+### B2. Let the user pick what to include
+
+Use `AskUserQuestion` with `multiSelect: true`. Build options from the scan, **only showing items where `exists: true`**. For each option:
+- label: the `label` from the scan + size, e.g. `Skills directory (439.1 MB, 6914 files)`
+- description: the `path`
+
+Default-on (recommended) checkmarks:
+- `claude_md`, `settings`, `settings_local` (always)
+- `memory`, `agents`, `teams`, `commands`, `scheduled_tasks` (small, useful)
+- `desktop_config` (UI prefs, trusted folders)
+- `sessions` (CC conversation history)
+- `skills` — recommend ON, but warn if size > 200 MB
+
+Default-off (opt-in):
+- `plugins` — re-installable from marketplace, usually not worth shipping
+- `projects` — can be very heavy (image cache, subagent transcripts); ask if size > 100 MB
+
+### B3. Pick output path
+
+Default: `$env:USERPROFILE\Desktop\claude-config-<yyyyMMdd-HHmm>.zip`. Confirm with user.
+
+### B4. Run export
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -ExportConfig -OutputZip "<path>" -Items "<csv-of-keys>"
+```
+
+Returns `outputZip`, `zipSize`, `zipSizeHuman`, `exported[]`, `skipped[]`. Show user the zip path and size, tell them to copy it to the new machine.
+
+The script automatically excludes `node_modules`, `.git`, `.venv`, `__pycache__`, `dist`, `build`, `target`, `.next`, `.turbo` from any directories — these are install artifacts that bloat the zip and can be regenerated on the target.
+
+---
+
+## Flow C — Full Import (new machine)
+
+Pre-condition: user has the export zip from Flow B accessible on the new machine, and Claude Code + Claude Desktop are installed.
+
+### C1. Locate the zip
+
+Ask the user for the zip path. Verify it exists.
+
+### C2. Run import
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -ImportConfig -InputZip "<path>"
+```
+
+The script:
+- Reads `manifest.json` from the zip
+- For every existing target file/dir, **first backs it up** to `%TEMP%\cc-import-backup-<timestamp>\` (so a bad import doesn't wipe state)
+- Replaces file items with the zipped version
+- For `sessions`, **merges** (skip-if-exists) instead of replacing — preserves any local sessions
+
+Returns `imported[]`, `skipped[]`, `backupDir`. Show the user the backup directory path so they can restore if needed.
+
+### C3. After import
+
+Tell the user:
+
+1. Restart Claude Code (`claude` CLI) — picks up new skills, settings, CLAUDE.md, plugins
+2. Restart Claude Desktop — picks up new desktop preferences
+3. If they imported `sessions`, the conversation files are now under the previous account's folders. To use them under their new account on this machine, they may also need to run **Flow A (Session Migration)** to copy them to the active account's folder
+
+---
+
+## Things never to do
+
+- **Don't** make users type or paste UUIDs — always detect via scan
+- **Don't** overwrite without backing up — `-ImportConfig` always backs up first; preserve this behavior
+- **Don't** copy `~/.claude/.credentials.json` or `~/.claude/.claude.json` — these are account-bound and must be regenerated by login on each machine. They're intentionally NOT in the registry
+- **Don't** try to use `claude --resume {sessionId} -p "/desktop"` for batch desktop re-linking — it does not work in current Claude Code (`--resume` only finds server-side conversations, not local files)
+- **Don't** push the import without showing the user the backup path — knowing where the rollback is enables trust
+
+## Reference files
+
+- `references/troubleshooting.md` — empty scan, only-one-account, sessions-not-in-sidebar
+- `references/desktop-batch-notes.md` — why `claude --resume` doesn't work for migrated sessions
+- `references/cross-machine-notes.md` — full export/import details, what's portable and why
