@@ -9,13 +9,14 @@ A Claude Code skill for **migrating Claude Code / Claude Desktop data on Windows
 
 ---
 
-## Three flows in one skill
+## Four flows in one skill
 
 | Flow | When to use | What it does |
 |------|-------------|--------------|
 | **Session migration** | Same machine, switched Anthropic account (e.g. account banned) | Copies CC session files from old account folder to new account folder |
-| **Full export** | Want to back up or move to a new machine | Bundles `~/.claude/` + Desktop config + sessions into a single zip |
-| **Full import** | Just got a new machine, have an export zip | Restores everything from the zip with automatic backup of any existing files |
+| **Full export — zip** | Want to back up or move to a new machine | Bundles `~/.claude/` + Desktop config + sessions into a single zip |
+| **Full import — zip** | Just got a new machine, have an export zip | Restores everything from the zip with automatic backup of existing files |
+| **Local restore — directory** | Have an old config folder on disk, want to apply it without zipping | Reads directly from a directory (produced by `-OutputDir`), skips compression round-trip |
 
 ---
 
@@ -55,10 +56,11 @@ In any Claude Code session, naturally describe what you want:
 
 | Say this | Triggers |
 |----------|----------|
-| 我换了新 Claude 账号，把之前的会话恢复一下 | Flow A |
-| 帮我备份所有 Claude 配置，准备换电脑 | Flow B |
-| 我要把这个 zip 导入到新电脑的 Claude | Flow C |
-| migrate claude code to new machine | Flow B + C |
+| 我换了新 Claude 账号，把之前的会话恢复一下 | Flow A (sessions) |
+| 帮我备份所有 Claude 配置，准备换电脑 | Flow B (export zip) |
+| 我要把这个 zip 导入到新电脑的 Claude | Flow C (import zip) |
+| 我有以前 Claude 配置文件夹，直接套用 | Flow D (local restore) |
+| migrate claude code to new machine | Flow B → C |
 
 The skill will ask which scenario you're in (if it can't tell from the request), then run the appropriate flow with interactive prompts.
 

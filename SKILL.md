@@ -17,11 +17,12 @@ Two-axis migration:
 Ask the user (`AskUserQuestion`) which scenario they're in:
 
 1. **同一台电脑换 Anthropic 账号** → only sessions need migrating, jump to "Session Migration"
-2. **要在新电脑/新系统重建配置** → run "Full Export" on old machine, then "Full Import" on new machine
-3. **就是想备份一下** → run "Full Export"
-4. **新电脑准备好了，要导入备份 zip** → run "Full Import"
+2. **要在新电脑/新系统重建配置** → run "Full Export" (zip) on old machine, then "Full Import" (zip) on new machine
+3. **就是想备份一下** → run "Full Export" (zip mode)
+4. **新电脑准备好了，要导入备份 zip** → run "Full Import" (zip mode)
+5. **手上已经有老配置目录，想直接套用，不打包** → run "Local Restore" (directory mode) — useful when the user has a `.claude` folder copy from a previous backup, USB stick, or old user profile, and just wants to apply it as-is
 
-If the user already named the scenario (e.g. "账号被封了" → flow 1; "换电脑" → flow 2), skip the question.
+If the user already named the scenario (e.g. "账号被封了" → flow 1; "换电脑" → flow 2; "我有以前的配置文件夹" → flow 5), skip the question.
 
 ---
 
@@ -111,17 +112,25 @@ Default: `$env:USERPROFILE\Desktop\claude-config-<yyyyMMdd-HHmm>.zip`. Confirm w
 
 ### B4. Run export
 
+For zip mode (cross-machine transfer):
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -ExportConfig -OutputZip "<path>" -Items "<csv-of-keys>"
 ```
 
-Returns `outputZip`, `zipSize`, `zipSizeHuman`, `exported[]`, `skipped[]`. Show user the zip path and size, tell them to copy it to the new machine.
+For directory mode (no compression — useful when the destination is on the same disk, or when the user wants to inspect/edit files before importing):
 
-The script automatically excludes `node_modules`, `.git`, `.venv`, `__pycache__`, `dist`, `build`, `target`, `.next`, `.turbo` from any directories — these are install artifacts that bloat the zip and can be regenerated on the target.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -ExportConfig -OutputDir "<path>" -Items "<csv-of-keys>"
+```
+
+The output directory must be empty or non-existent (refuses to overwrite). Returns `outputZip`/`outputDir`, size info, `exported[]`, `skipped[]`. Show the user the path and size.
+
+The script automatically excludes `node_modules`, `.git`, `.venv`, `__pycache__`, `dist`, `build`, `target`, `.next`, `.turbo` from any directories — these are install artifacts that bloat the export and can be regenerated on the target.
 
 ---
 
-## Flow C — Full Import (new machine)
+## Flow C — Full Import (zip from another machine)
 
 Pre-condition: user has the export zip from Flow B accessible on the new machine, and Claude Code + Claude Desktop are installed.
 
@@ -150,6 +159,34 @@ Tell the user:
 1. Restart Claude Code (`claude` CLI) — picks up new skills, settings, CLAUDE.md, plugins
 2. Restart Claude Desktop — picks up new desktop preferences
 3. If they imported `sessions`, the conversation files are now under the previous account's folders. To use them under their new account on this machine, they may also need to run **Flow A (Session Migration)** to copy them to the active account's folder
+
+---
+
+## Flow D — Local Restore (directory mode, no compression)
+
+Pre-condition: the user has a directory containing a previous export (either produced by `-ExportConfig -OutputDir` on this or another machine, OR a `.claude` folder copied from somewhere as long as it has a `manifest.json` produced by ExportConfig).
+
+This flow is for when the user **already has the old config files on disk** and just wants to apply them to the current location, skipping the zip round-trip. Common scenarios:
+
+- Old account's data still sits in a snapshot folder, USB drive, or external disk
+- User exported via `-OutputDir` earlier and now wants to apply it
+- User has multiple Claude installs/profiles and is moving config sideways
+
+### D1. Get the source directory path
+
+Ask the user for the path. It must contain `manifest.json` at the root — without that, we don't know what's what. If the user has a raw `.claude` folder copy without a manifest, tell them to first run `-ExportConfig -OutputDir <newpath>` on the source location to produce a manifest, then point Flow D at `<newpath>`.
+
+### D2. Run import
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -ImportConfig -InputDir "<path>"
+```
+
+Same backup-then-replace semantics as Flow C, but the source directory is **not deleted** after import (unlike the temp staging dir used for zip mode). The user can re-run the import or inspect the source if anything looks off.
+
+### D3. After import
+
+Same as C3.
 
 ---
 

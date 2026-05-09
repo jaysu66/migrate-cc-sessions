@@ -7,10 +7,15 @@
 #     -Migrate -SourceAccountId X -TargetAccountId Y     Copy session files between accounts
 #     -BatchDesktop -TargetAccountId Y [-Limit N]        List sessions for manual /desktop
 #
-#   Full-config (cross-machine, full backup/restore):
+#   Full-config (zip-based, for cross-machine transfer):
 #     -ScanConfig                                        Inventory of migratable config items
 #     -ExportConfig -OutputZip <path> [-Items csv]       Export selected items to a zip
 #     -ImportConfig -InputZip <path>                     Restore from a previously exported zip
+#
+#   Full-config (directory-based, no compression — useful for same-machine moves
+#   or when the user already has the old config dir on disk):
+#     -ExportConfig -OutputDir <path> [-Items csv]       Export selected items to a directory
+#     -ImportConfig -InputDir <path>                     Restore directly from a config directory
 
 param(
     [switch]$Scan,
@@ -22,7 +27,9 @@ param(
     [string]$SourceAccountId = "",
     [string]$TargetAccountId = "",
     [string]$OutputZip = "",
+    [string]$OutputDir = "",
     [string]$InputZip = "",
+    [string]$InputDir = "",
     [string]$Items = "",
     [int]$Limit = 0
 )
@@ -343,8 +350,12 @@ if ($ScanConfig) {
 # Mode: ExportConfig — package selected items into a zip
 # ============================================================
 if ($ExportConfig) {
-    if (-not $OutputZip) {
-        Write-Error "Need -OutputZip <path>"
+    if (-not $OutputZip -and -not $OutputDir) {
+        Write-Error "Need -OutputZip <path> or -OutputDir <path>"
+        return
+    }
+    if ($OutputZip -and $OutputDir) {
+        Write-Error "Specify only one of -OutputZip or -OutputDir, not both"
         return
     }
 
@@ -357,8 +368,22 @@ if ($ExportConfig) {
         @("claude_md", "settings", "settings_local", "skills", "memory", "agents", "teams", "commands", "scheduled_tasks", "desktop_config", "sessions")
     }
 
-    $stagingDir = Join-Path $env:TEMP ("cc-export-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
-    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+    # Choose where to stage: temp folder for zip mode, OutputDir directly for dir mode
+    if ($OutputDir) {
+        if (Test-Path $OutputDir) {
+            $existing = Get-ChildItem $OutputDir -Force -ErrorAction SilentlyContinue
+            if ($existing) {
+                Write-Error "OutputDir is not empty: $OutputDir. Refuse to overwrite — please pick a fresh path or empty it first."
+                return
+            }
+        } else {
+            New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+        }
+        $stagingDir = $OutputDir
+    } else {
+        $stagingDir = Join-Path $env:TEMP ("cc-export-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+        New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+    }
 
     $manifest = @{
         exportedAt = (Get-Date).ToString("o")
@@ -409,18 +434,31 @@ if ($ExportConfig) {
     $manifestPath = Join-Path $stagingDir "manifest.json"
     $manifest | ConvertTo-Json -Depth 5 | Out-File -FilePath $manifestPath -Encoding utf8
 
-    if (Test-Path $OutputZip) { Remove-Item $OutputZip -Force }
-    Compress-Archive -Path "$stagingDir\*" -DestinationPath $OutputZip -CompressionLevel Optimal
-    Remove-Item $stagingDir -Recurse -Force
+    if ($OutputDir) {
+        # Directory mode — staging IS the final output, nothing to compress
+        $totalSize = Get-DirSize $OutputDir
+        $result = @{
+            success = $true
+            outputDir = $OutputDir
+            sizeBytes = $totalSize
+            sizeHuman = Format-Size $totalSize
+            exported = $exported
+            skipped = $skippedItems
+        }
+    } else {
+        if (Test-Path $OutputZip) { Remove-Item $OutputZip -Force }
+        Compress-Archive -Path "$stagingDir\*" -DestinationPath $OutputZip -CompressionLevel Optimal
+        Remove-Item $stagingDir -Recurse -Force
 
-    $zipSize = (Get-Item $OutputZip).Length
-    $result = @{
-        success = $true
-        outputZip = $OutputZip
-        zipSize = $zipSize
-        zipSizeHuman = Format-Size $zipSize
-        exported = $exported
-        skipped = $skippedItems
+        $zipSize = (Get-Item $OutputZip).Length
+        $result = @{
+            success = $true
+            outputZip = $OutputZip
+            zipSize = $zipSize
+            zipSizeHuman = Format-Size $zipSize
+            exported = $exported
+            skipped = $skippedItems
+        }
     }
     Write-Output ($result | ConvertTo-Json -Depth 5 -Compress)
     return
@@ -430,20 +468,39 @@ if ($ExportConfig) {
 # Mode: ImportConfig — restore from a previously exported zip
 # ============================================================
 if ($ImportConfig) {
-    if (-not $InputZip -or -not (Test-Path $InputZip)) {
-        Write-Error "Need -InputZip <existing path>"
+    if (-not $InputZip -and -not $InputDir) {
+        Write-Error "Need -InputZip <path> or -InputDir <path>"
+        return
+    }
+    if ($InputZip -and $InputDir) {
+        Write-Error "Specify only one of -InputZip or -InputDir, not both"
+        return
+    }
+    if ($InputZip -and -not (Test-Path $InputZip)) {
+        Write-Error "Input zip does not exist: $InputZip"
+        return
+    }
+    if ($InputDir -and -not (Test-Path $InputDir)) {
+        Write-Error "Input directory does not exist: $InputDir"
         return
     }
 
-    $stagingDir = Join-Path $env:TEMP ("cc-import-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
-    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
-
-    Expand-Archive -Path $InputZip -DestinationPath $stagingDir -Force
+    # Either expand the zip into a staging dir, or read directly from the supplied dir
+    $cleanupStaging = $false
+    if ($InputDir) {
+        $stagingDir = $InputDir
+    } else {
+        $stagingDir = Join-Path $env:TEMP ("cc-import-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+        New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+        Expand-Archive -Path $InputZip -DestinationPath $stagingDir -Force
+        $cleanupStaging = $true
+    }
 
     $manifestPath = Join-Path $stagingDir "manifest.json"
     if (-not (Test-Path $manifestPath)) {
-        Remove-Item $stagingDir -Recurse -Force
-        Write-Error "manifest.json not found inside the zip — file may not be a valid export"
+        if ($cleanupStaging) { Remove-Item $stagingDir -Recurse -Force }
+        $sourceLabel = if ($InputDir) { "directory" } else { "zip" }
+        Write-Error "manifest.json not found inside the input $sourceLabel — not a valid export. Use ExportConfig to produce one."
         return
     }
     $manifest = Read-Utf8Json $manifestPath
@@ -513,7 +570,7 @@ if ($ImportConfig) {
         }
     }
 
-    Remove-Item $stagingDir -Recurse -Force
+    if ($cleanupStaging) { Remove-Item $stagingDir -Recurse -Force }
 
     $result = @{
         success = $true
@@ -532,7 +589,9 @@ Write-Host "    -Scan"
 Write-Host "    -Migrate -SourceAccountId X -TargetAccountId Y"
 Write-Host "    -BatchDesktop -TargetAccountId Y [-Limit N]"
 Write-Host ""
-Write-Host "  Full-config (cross-machine backup/restore):"
+Write-Host "  Full-config (export/import):"
 Write-Host "    -ScanConfig"
-Write-Host "    -ExportConfig -OutputZip <path> [-Items csv]"
-Write-Host "    -ImportConfig -InputZip <path>"
+Write-Host "    -ExportConfig -OutputZip <path> [-Items csv]    (zip mode, for cross-machine)"
+Write-Host "    -ExportConfig -OutputDir <path> [-Items csv]    (directory mode, no compression)"
+Write-Host "    -ImportConfig -InputZip <path>                  (restore from zip)"
+Write-Host "    -ImportConfig -InputDir <path>                  (restore directly from directory)"
