@@ -11,10 +11,10 @@
 
 ## 批量执行的限制
 
-`claude --resume {sessionId} -p "/desktop"` 这种调用方式有两个不确定性：
+`claude --resume {sessionId} -p "/desktop"` 这种调用方式有两个致命问题：
 
-1. `/desktop` 依赖 Claude 桌面版正在运行 — 如果桌面版没开，可能直接失败或退化为 no-op
-2. `-p`（print 模式）下，slash command 是否触发 IPC 通知 — 这是未文档化的行为，可能与交互模式不同
+1. **`claude --resume` 不认本地 session**（v2.1.126+）：`claude --resume` 通过服务端 API 查找会话，不是扫描本地 `claude-code-sessions` 目录。已迁移的 session 在服务端不存在（属于旧账号的 conversation），因此 `--resume` 返回 `No conversation found`。连目标账号自己创建的原始会话也无法通过 `--resume` 恢复——只有当前活跃进程的 session 可以被 resume。
+2. `/desktop` 依赖 Claude 桌面版正在运行 — 如果桌面版没开，可能直接失败或退化为 no-op
 
 **因此脚本采取保守策略**：
 - 默认 `-Limit 20`（只处理最近活跃的 20 个），避免大量失败

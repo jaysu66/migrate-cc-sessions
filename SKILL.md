@@ -77,14 +77,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\sk
 
 复制完文件后，用 `AskUserQuestion` 问用户是否要批量把会话同步到 Claude 桌面版侧边栏。说明：
 
-- 这一步是可选的。只复制文件后，会话已经能用 `claude --resume {id}` 打开
+- 这一步是可选的。只复制文件后，文件已在目标账号目录中，Claude Desktop 可能会在侧边栏直接显示它们
 - 批量 `/desktop` 会让所有会话出现在 Claude 桌面版的侧边栏列表（就像之前那样）
-- 数量大时（>50 个）会比较慢，建议先选最近活跃的 20 个
+- **注意**：`claude --resume`（v2.1.126+）通过服务端 API 查找会话，**无法识别仅存在本地的 session 文件**。因此 `-BatchDesktop` 不再尝试用 `claude --resume -p "/desktop"` 管道，而是列出已迁移的会话清单供手动参考
+- 用户需要打开 Claude Desktop（用新账号登录），查看侧边栏是否出现迁移的会话。如果出现，可以在每个会话内手动输入 `/desktop` 创建桥接
 
-如果用户同意，调用：
+如果用户同意，调用（仅列出会话，不自动执行 `/desktop`）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -BatchDesktop -TargetAccountId "<target-uuid>" -Limit 20
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\migrate-cc-sessions\scripts\migrate.ps1" -BatchDesktop -TargetAccountId "<target-uuid>" -Limit 0
 ```
 
 ## 不要做的事
