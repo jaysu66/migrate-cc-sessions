@@ -197,16 +197,30 @@ if ($BatchDesktop) {
         return
     }
 
+    Write-Host "NOTE: claude --resume relies on server-side conversation lookup and cannot"
+    Write-Host "find local-only sessions (including migrated ones). The automated /desktop"
+    Write-Host "approach does not work for migrated sessions in this version of Claude Code."
+    Write-Host ""
+    Write-Host "Instead, sessions are listed below. Open Claude Desktop with your new"
+    Write-Host "account to see if they appear in the sidebar. If they do, open each one"
+    Write-Host "and optionally run /desktop inside it."
+    Write-Host ""
+    Write-Host "Alternatively, session files can be read directly from:"
+    Write-Host "  $targetDir"
+    Write-Host ""
+
     $files = Get-ChildItem $targetDir -Filter "local_*.json"
     $sessions = @()
     foreach ($f in $files) {
         try {
             $data = Read-Utf8Json $f.FullName
             $sid = if ($data.cliSessionId) { $data.cliSessionId } else { ($data.sessionId -replace "^local_", "") }
+            $ts = [DateTimeOffset]::FromUnixTimeMilliseconds($data.lastActivityAt).LocalDateTime.ToString("yyyy-MM-dd HH:mm")
             $sessions += [PSCustomObject]@{
                 SessionId = $sid
                 Title = $data.title
                 LastActivity = $data.lastActivityAt
+                LastActivityStr = $ts
                 Cwd = $data.cwd
             }
         } catch { continue }
@@ -217,31 +231,21 @@ if ($BatchDesktop) {
         $sessions = $sessions | Select-Object -First $Limit
     }
 
-    $processed = 0
-    $failed = 0
+    Write-Host ("{0,3}  {1,-50}  {2,-16}  {3}" -f "#", "Title", "Last Active", "Project")
+    Write-Host ("{0,3}  {1,-50}  {2,-16}  {3}" -f "---", "---", "---", "---")
+    $i = 0
     foreach ($s in $sessions) {
-        Write-Host "[$($processed + $failed + 1)/$($sessions.Count)] $($s.Title)"
-        try {
-            $output = & claude --resume $s.SessionId -p "/desktop" 2>&1 | Out-String
-            if ($LASTEXITCODE -eq 0) {
-                $processed++
-                Write-Host "  OK"
-            } else {
-                $failed++
-                Write-Host "  FAILED: exit $LASTEXITCODE"
-            }
-        } catch {
-            $failed++
-            Write-Host "  ERROR: $_"
-        }
-        Start-Sleep -Seconds 1
+        $i++
+        $title = if ($s.Title.Length -gt 48) { $s.Title.Substring(0, 48) } else { $s.Title }
+        Write-Host ("{0,3}  {1,-50}  {2,-16}  {3}" -f $i, $title, $s.LastActivityStr, $s.Cwd)
     }
+    Write-Host ""
+    Write-Host "Total: $($sessions.Count) sessions in target account"
 
     $result = @{
         success = $true
         total = $sessions.Count
-        processed = $processed
-        failed = $failed
+        message = "Batch /desktop via claude --resume is not supported for local-only sessions. Open Claude Desktop to access these sessions."
     }
     Write-Output ($result | ConvertTo-Json -Compress)
     return
